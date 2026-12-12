@@ -1,0 +1,97 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width,initial-scale=1">
+<title>Engine Gauges</title>
+<style>
+body{margin:0;padding:12px;background:#08131c;color:#eef6fa;font-family:-apple-system,system-ui,sans-serif}
+button{font-size:17px;padding:12px 16px;border:0;border-radius:10px;background:#1f8fd1;color:#fff;margin:0 6px 8px 0}
+#status{margin:4px 0 10px;color:#9fb6c4}
+#grid{display:grid;grid-template-columns:1fr 1fr;gap:8px}
+.tile{background:#122533;border-radius:12px;padding:10px;overflow:hidden}
+.name{font-size:13px;color:#9fb6c4}
+.val{font-size:30px;font-weight:700;overflow-wrap:anywhere}
+.unit{font-size:14px;font-weight:400;color:#9fb6c4;margin-left:4px}
+.stale{opacity:.35}
+.alert{background:#8a1c1c}
+textarea{width:100%;height:160px;box-sizing:border-box;background:#000;color:#8f8;font:11px monospace;margin-top:10px}
+</style>
+</head>
+<body>
+<button id="connect">Connect</button><button id="copy">Copy log</button>
+<div id="status">Not connected</div>
+<div id="grid"></div>
+<textarea id="log" readonly placeholder="Raw data appears here"></textarea>
+<script>
+const SERVICE='6e400001-b5a3-f393-e0a9-e50e24dcca9e', TX='6e400003-b5a3-f393-e0a9-e50e24dcca9e';
+const $=id=>document.getElementById(id);
+const tiles={}, lines=[];
+const skip=['pgn','src','dst','sid','inst'];
+let buf='', decoder=new TextDecoder();
+
+function convert(key,raw){
+  const n=Number(raw);
+  if(raw==='NA') return ['--',''];
+  if(raw===''||isNaN(n)) return [raw,''];
+  if(/Pa$/.test(key)) return [(n/6894.757).toFixed(1),'psi'];
+  if(/temp.*K$/i.test(key)) return [((n-273.15)*9/5+32).toFixed(0),'°F'];
+  if(/temp.*C$/i.test(key)) return [(n*9/5+32).toFixed(0),'°F'];
+  return [raw,''];
+}
+function show(id,label,key,raw){
+  let t=tiles[id];
+  if(!t){
+    const el=document.createElement('div'); el.className='tile';
+    const name=document.createElement('div'); name.className='name'; name.textContent=label;
+    const val=document.createElement('div'); val.className='val';
+    el.append(name,val); $('grid').append(el);
+    t=tiles[id]={el,val};
+  }
+  const [v,u]=convert(key,raw);
+  t.val.textContent=v;
+  if(u){const s=document.createElement('span'); s.className='unit'; s.textContent=u; t.val.append(s);}
+  t.time=Date.now();
+  t.el.classList.remove('stale');
+  t.el.classList.toggle('alert',/status|warn|alarm/i.test(key)&&!/^(0|0x0+|NA|none)$/i.test(raw));
+}
+function handle(line){
+  lines.push(line); if(lines.length>400) lines.shift();
+  $('log').value=lines.slice(-30).join('\n');
+  const pairs=[...line.matchAll(/(\w+)=(\S+)/g)].map(m=>[m[1],m[2]]);
+  const f=Object.fromEntries(pairs);
+  for(const [k,v] of pairs){
+    if(skip.includes(k)) continue;
+    const engine=f.inst!==undefined?' (engine '+f.inst+')':'';
+    show((f.pgn||'')+'/'+(f.inst||'')+'/'+k, k+engine, k, v);
+  }
+}
+function receive(e){
+  buf+=decoder.decode(e.target.value,{stream:true});
+  const parts=buf.split('\n'); buf=parts.pop();
+  parts.map(s=>s.trim()).filter(Boolean).forEach(handle);
+}
+async function connect(){
+  try{
+    const device=await navigator.bluetooth.requestDevice({filters:[{namePrefix:'N2K-ESP32'}],optionalServices:[SERVICE]});
+    device.addEventListener('gattserverdisconnected',()=>{$('status').textContent='Disconnected. Tap Connect.';});
+    $('status').textContent='Connecting...';
+    const server=await device.gatt.connect();
+    const tx=await (await server.getPrimaryService(SERVICE)).getCharacteristic(TX);
+    buf='';
+    tx.addEventListener('characteristicvaluechanged',receive);
+    await tx.startNotifications();
+    $('status').textContent='Connected to '+device.name;
+  }catch(err){$('status').textContent='Error: '+err.message;}
+}
+async function copy(){
+  const text=lines.join('\n');
+  try{await navigator.clipboard.writeText(text); $('status').textContent='Copied '+lines.length+' lines';}
+  catch(err){$('log').value=text; $('log').select(); $('status').textContent='Long-press the log box to copy';}
+}
+setInterval(()=>{for(const t of Object.values(tiles)) t.el.classList.toggle('stale',Date.now()-t.time>5000);},1000);
+$('connect').onclick=connect;
+$('copy').onclick=copy;
+</script>
+</body>
+</html>
